@@ -1,0 +1,19 @@
+[Unit]
+Description=NVIDIA GPU + case fan control daemon
+After=multi-user.target
+
+[Service]
+Type=notify
+ExecStart=/usr/local/bin/nvidia-fan-control
+ExecReload=/bin/kill -HUP $MAINPID
+ExecStopPost=/usr/local/libexec/nvidia-fan-control-failsafe
+Restart=on-failure
+RestartSec=2
+WatchdogSec=10
+User=root
+Group=nvidia-fan-control
+StandardOutput=journal
+StandardError=journal
+
+[Install]
+WantedBy=multi-user.target

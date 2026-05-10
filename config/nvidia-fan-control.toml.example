@@ -1,0 +1,53 @@
+# /etc/nvidia-fan-control.toml — installed by install.sh if not present.
+# Edit, then run: nvfanctl reload
+
+[daemon]
+poll_interval_seconds = 2
+log_level = "info"
+
+[sensors.cpu]
+# Optional. If omitted, the daemon auto-discovers a CPU temp source by
+# walking /sys/class/hwmon/*/name for known modules:
+#   coretemp (Intel), k10temp / zenpower (AMD), cpu_thermal (some platforms)
+# path = "/sys/class/hwmon/hwmon2/temp1_input"
+
+[sensors.gpu]
+device_index = 0
+
+[curves]
+# GPU fan — driven by GPU temperature only.
+gpu_fan = [
+    [40,  30],
+    [60,  50],
+    [75,  80],
+    [85, 100],
+]
+
+# Case fans, CPU contribution.
+cpu_case = [
+    [45,  20],
+    [65,  50],
+    [80,  90],
+    [90, 100],
+]
+
+# Case fans, GPU contribution.
+gpu_case = [
+    [50,  20],
+    [65,  50],
+    [78,  80],
+    [85, 100],
+]
+
+# Final case-fan duty = max(cpu_case_curve, gpu_case_curve), clamped up
+# to min_duty_pct if 0 < result < min_duty_pct (so 0 means truly off,
+# but anything above 0 is at least min_duty_pct).
+[[outputs.case_fans]]
+hwmon_name   = "nct6798"   # update to match your motherboard chip — see /sys/class/hwmon/*/name
+pwm          = 2
+min_duty_pct = 20
+
+[[outputs.case_fans]]
+hwmon_name   = "nct6798"
+pwm          = 3
+min_duty_pct = 20

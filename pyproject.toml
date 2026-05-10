@@ -1,0 +1,31 @@
+[build-system]
+requires = ["setuptools>=61"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "nvidia-fan-control"
+version = "0.1.0"
+description = "Unified GPU + case fan control daemon for Linux"
+requires-python = ">=3.10"
+dependencies = [
+    "pynvml>=11.5.0",
+    "tomli>=2.0.0; python_version < '3.11'",
+]
+
+[project.optional-dependencies]
+dev = [
+    "pytest>=7.0",
+]
+
+[project.scripts]
+nvidia-fan-control = "nvidia_fan_control.__main__:main"
+nvfanctl           = "nvidia_fan_control.cli:main"
+
+[tool.setuptools.packages.find]
+where = ["src"]
+
+[tool.pytest.ini_options]
+testpaths = ["tests"]
+markers = [
+    "hardware: requires real NVIDIA GPU and hwmon (skipped in CI)",
+]
