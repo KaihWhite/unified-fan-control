@@ -1,0 +1,16 @@
+[Unit]
+Description=Apply NVIDIA GPU power/clock tuning
+After=systemd-modules-load.service
+Requires=systemd-modules-load.service
+After=nvidia-persistenced.service
+ConditionPathExists=/usr/bin/nvidia-smi
+
+[Service]
+Type=oneshot
+ExecStart=/usr/local/sbin/nvidia-gpu-tune
+RemainAfterExit=yes
+Restart=on-failure
+RestartSec=2
+
+[Install]
+WantedBy=multi-user.target

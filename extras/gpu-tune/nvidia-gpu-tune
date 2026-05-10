@@ -1,0 +1,19 @@
+#!/bin/bash
+# Apply NVIDIA GPU power/clock tuning at boot. Wayland-compatible (nvidia-smi only).
+# Edit the values below to taste; no `systemctl daemon-reload` needed after changes,
+# just `sudo systemctl restart nvidia-gpu-tune`.
+#
+# Memory clock offset (GPUMemoryTransferRateOffset) is intentionally NOT here:
+# it requires nvidia-settings + X11 + Coolbits, which doesn't apply on Wayland.
+# See extras/gpu-tune/README in the future if a dummy-Xorg side-channel is added.
+set -euo pipefail
+
+GPU=0
+POWER_LIMIT_W=320              # stock 380W on RTX 3080; min 100W, max 400W
+MAX_GRAPHICS_CLOCK_MHZ=1900    # stock boost ~2115; lower locks a lower V/F point
+
+/usr/bin/nvidia-smi -i "$GPU" -pm 1
+/usr/bin/nvidia-smi -i "$GPU" -pl "$POWER_LIMIT_W"
+/usr/bin/nvidia-smi -i "$GPU" -lgc "0,$MAX_GRAPHICS_CLOCK_MHZ"
+
+echo "nvidia-gpu-tune: persistence=on, power=${POWER_LIMIT_W}W, max_gfx=${MAX_GRAPHICS_CLOCK_MHZ}MHz"
