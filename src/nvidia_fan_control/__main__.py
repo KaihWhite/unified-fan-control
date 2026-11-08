@@ -95,6 +95,9 @@ class _DryRunOutput:
     def describe(self) -> str:
         return f"dry-run({self._inner.describe()})"
 
+    def read_rpm(self) -> int | None:
+        return self._inner.read_rpm()
+
 
 def _restore_mode(loop: ControlLoop) -> None:
     if not MODE_STATE_PATH.is_file():

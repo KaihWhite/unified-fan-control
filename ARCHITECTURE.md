@@ -16,7 +16,7 @@ This document describes how `nvidia-fan-control` is built and the design choices
 
 - Multi-GPU per-device curves (single `device_index` in v1 schema).
 - Per-output manual override (manual mode is all-or-nothing).
-- Closed-loop tach feedback (open-loop PWM only — see Known limitations in README).
+- Closed-loop tach feedback (open-loop PWM; the only tach read is a one-shot 0 RPM warning after a zero-RPM kick-start — see Known limitations in README).
 - Prometheus / HTTP metrics endpoint (IPC `STATUS` returns parseable JSON; no first-class scrape).
 
 ---
@@ -40,6 +40,25 @@ case_fan_duty = max(cpu_case(cpu_temp), gpu_case(gpu_temp))
 This split is the central design choice. A single combined "system temp → case fan" curve forces you to pick a threshold that's a compromise between the two chips: too low and the CPU side over-cools the GPU; too high and the GPU side under-cools the CPU. Independent curves let each chip's contribution be tuned to its own thermal profile, and `max()` ensures the louder chip wins (you never under-cool the hotter chip in service of acoustics for the quieter one).
 
 Each curve is a list of `(temp, duty)` anchors. Below the first anchor: returns first anchor's duty. Above the last anchor: returns last anchor's duty. Between anchors: linear interpolation. Anchors are stored as `tuple` (frozen) on the dataclass to prevent in-place mutation.
+
+### Zero-RPM gate (optional)
+
+When `[zero_rpm] enabled = true`, the case-fan duty passes through `_ZeroRpm` (in `control_loop.py`) before it is written. It's a three-state machine — `running`, `stopped`, `kick-start` — that only ever replaces the curve duty with 0 (stopped) or `max(kick_duty_pct, curve)` (kick-start):
+
+```
+running ──(cpu < cpu_stop AND gpu < gpu_stop, continuously stop_after_seconds)──▶ stopped
+stopped ──(either chip ≥ stop + hysteresis, continuously start_after_seconds)──▶ kick-start
+stopped ──(cpu ≥ cpu_start_now OR gpu ≥ gpu_start_now OR sensor failed OR disabled)──▶ kick-start  (same tick)
+kick-start ──(kick_seconds elapsed)──▶ running   (one-shot read_rpm() check; warn on 0 RPM)
+```
+
+Design points:
+
+- **Hysteresis + sustain timers, not a curve anchor at 0 %.** A `[T, 0]` anchor would toggle the fans every time a temperature crossed T, and frequent start/stop wears fans more than slow spinning. The gap between the stop and start thresholds, plus "continuously for N seconds" on both edges, is what makes stops long and restarts rare. Each timer resets as soon as its condition breaks.
+- **Fail-loud still wins.** `_SensorState.failed` is true whenever a read resolves to the 90 °C substitute; a failure ends a stop on the same tick regardless of the start-now thresholds. Zero-RPM is a normal-operation choice, never a recovery action.
+- **Disabling while stopped kick-starts.** A hot-reload that turns the feature off is handled as an immediate start, so a stopped fan never gets a sub-stall duty without a kick.
+- **Mode changes reset the gate.** Leaving curve mode (manual/auto drove the fans meanwhile) and coming back starts in `running` with fresh timers.
+- The GPU fan is not gated — it always follows `gpu_fan`.
 
 ---
 
@@ -71,8 +90,8 @@ sensors/base.py       Sensor ABC, SensorReadError
 sensors/cpu.py        CpuHwmonSensor (auto-discovers coretemp/k10temp/zenpower/cpu_thermal)
 sensors/gpu.py        GpuNvmlSensor (lazy pynvml import)
 
-outputs/base.py       Output ABC, OutputWriteError
-outputs/case_fan.py   CaseFanPwmOutput (writes pwmN + pwmN_enable)
+outputs/base.py       Output ABC (+ optional read_rpm(), default None), OutputWriteError
+outputs/case_fan.py   CaseFanPwmOutput (writes pwmN + pwmN_enable; read_rpm() reads fanN_input)
 outputs/gpu_fan.py    GpuNvmlFanOutput (NVML fan control, multi-fan iteration)
 ```
 
@@ -131,7 +150,7 @@ Three commands, one line each:
 
 | Request | Response |
 |---|---|
-| `STATUS` | JSON: current mode, last temps, computed duties, per-output state |
+| `STATUS` | JSON: current mode, last temps, computed duties, case-fan state (`case_fan_state`: running / stopped / kick-start, `case_fan_state_seconds`) |
 | `MODE manual <pct>` / `MODE auto` / `MODE curve` | `OK` or `ERR <message>` |
 | `RELOAD` | `OK` or `ERR <message>` |
 
@@ -151,7 +170,7 @@ The socket protocol is intentionally text-line, not JSON-RPC or protobuf. Keeps 
 
 `Config` is a frozen dataclass loaded from TOML by `config.py`. Curves are stored as `tuple[tuple[float, int], ...]` (immutable). Validation runs at load time and raises `ConfigError` with a precise field path on any malformed input.
 
-Hot-reload (`nvfanctl reload` or `SIGHUP`) re-reads the file and atomically swaps **curve definitions** under the loop's lock. Per-output settings (`min_duty_pct`, the `[[outputs.case_fans]]` list itself, `hwmon_name`, `pwm` number) are baked into `CaseFanPwmOutput` instances at startup and require a full `systemctl restart` to refresh. This is documented as a known limitation in the README; rebuilding outputs on reload would need careful handling of orphan-output reverts and is deferred to a future revision.
+Hot-reload (`nvfanctl reload` or `SIGHUP`) re-reads the file and atomically swaps **curve definitions and `[zero_rpm]` settings** under the loop's lock. Per-output settings (`min_duty_pct`, the `[[outputs.case_fans]]` list itself, `hwmon_name`, `pwm` number) are baked into `CaseFanPwmOutput` instances at startup and require a full `systemctl restart` to refresh. This is documented as a known limitation in the README; rebuilding outputs on reload would need careful handling of orphan-output reverts and is deferred to a future revision.
 
 ---
 
@@ -162,7 +181,7 @@ src/nvidia_fan_control/
 ├── __main__.py        Daemon entry: wires sensors+outputs+loop+IPC, signal handling, sd_notify
 ├── cli.py             nvfanctl client (argparse + Unix-socket text protocol)
 ├── config.py          TOML loader + validation, frozen dataclasses
-├── control_loop.py    ControlLoop.tick(), Mode state machine, _SensorState (30s last-good hold)
+├── control_loop.py    ControlLoop.tick(), Mode state machine, _SensorState (30s last-good hold), _ZeroRpm (case-fan stop/kick gate)
 ├── curve.py           Pure linear interpolation between (temp, duty) anchors
 ├── failsafe.py        Standalone revert-all-fans script (ExecStopPost target)
 ├── ipc.py             Unix-socket server, text protocol handlers

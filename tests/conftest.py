@@ -50,6 +50,7 @@ class FakeOutput(Output):
         self.writes: list[int] = []
         self.reverted = False
         self._reject = False
+        self.rpm: int | None = None  # tach reading returned by read_rpm()
 
     def write(self, duty_pct: int) -> None:
         if self._reject:
@@ -61,6 +62,9 @@ class FakeOutput(Output):
 
     def describe(self) -> str:
         return self._name
+
+    def read_rpm(self) -> int | None:
+        return self.rpm
 
     def reject_writes(self) -> None:
         self._reject = True

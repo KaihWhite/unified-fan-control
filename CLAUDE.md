@@ -39,7 +39,7 @@ nvidiaFanControl/
 │   ├── __main__.py                ← daemon entry: wires sensors+outputs+loop+IPC, signals, sd_notify
 │   ├── cli.py                     ← nvfanctl client (argparse + Unix-socket text protocol)
 │   ├── config.py                  ← TOML loader + validation, frozen dataclasses (Config, CaseFanOutput)
-│   ├── control_loop.py            ← ControlLoop.tick(), Mode state machine, _SensorState (last-good 30s hold)
+│   ├── control_loop.py            ← ControlLoop.tick(), Mode state machine, _SensorState (last-good 30s hold), _ZeroRpm (case-fan stop/kick gate)
 │   ├── curve.py                   ← pure linear interpolation between (temp, duty) anchors
 │   ├── failsafe.py                ← standalone revert-all-fans, run by ExecStopPost
 │   ├── ipc.py                     ← Unix-socket text protocol: STATUS / MODE / RELOAD
@@ -48,12 +48,12 @@ nvidiaFanControl/
 │   │   ├── cpu.py                 ← CpuHwmonSensor with auto-discovery
 │   │   └── gpu.py                 ← GpuNvmlSensor (lazy pynvml import)
 │   └── outputs/
-│       ├── base.py                ← Output ABC + OutputWriteError
-│       ├── case_fan.py            ← CaseFanPwmOutput.from_config(), enable+pwm write
+│       ├── base.py                ← Output ABC + OutputWriteError, optional read_rpm() (default None)
+│       ├── case_fan.py            ← CaseFanPwmOutput.from_config(), enable+pwm write, fanN_input read_rpm()
 │       └── gpu_fan.py             ← GpuNvmlFanOutput, multi-fan iteration
 ├── tests/
 │   ├── conftest.py                ← FakeSensor, FakeOutput, 4 fixtures
-│   ├── unit/                      ← 47 tests across all modules
+│   ├── unit/                      ← 82 tests across all modules
 │   └── integration/test_hardware.py  ← @hardware-marked, auto-skips without GPU
 ├── systemd/nvidia-fan-control.service
 └── config/nvidia-fan-control.toml.example
@@ -71,6 +71,7 @@ nvidiaFanControl/
    │   sensors.gpu (NVML device index)        │
    │   curves: gpu_fan, cpu_case, gpu_case    │
    │   outputs.case_fans[]                    │
+   │   zero_rpm (optional case-fan stop)      │
    └──────────────────────────────────────────┘
                     │
                     ▼  Config.load()
@@ -82,6 +83,8 @@ nvidiaFanControl/
    │   case_fan_pct = max(                    │
    │      interpolate(cpu_case, cpu_temp),    │
    │      interpolate(gpu_case, gpu_temp))    │
+   │   case_fan_pct = _ZeroRpm.step(...)      │
+   │      (→ 0 when stopped, kick on restart) │
    │   gpu_fan_output.write(gpu_fan_pct)      │
    │   for cf in case_fans: cf.write(...)     │
    └──────────────────────────────────────────┘
@@ -128,12 +131,12 @@ The items below are larger v1 scope cuts and design boundaries (not bugs to fix 
 
 | ID | Description | Location |
 |---|---|---|
-| 1 | **Hot-reload is partial.** `nvfanctl reload` / SIGHUP only updates curve definitions. Per-output `min_duty_pct` and the `[[outputs.case_fans]]` list are built into `CaseFanPwmOutput` instances at startup and require full `systemctl restart` to refresh. Either rebuild outputs on reload (carefully — need to revert dropped outputs) or update the docs/log message to be explicit. | `__main__.py reload_config()`, `control_loop.py update_config()` |
+| 1 | **Hot-reload is partial.** `nvfanctl reload` / SIGHUP only updates curve definitions and `[zero_rpm]` settings. Per-output `min_duty_pct` and the `[[outputs.case_fans]]` list are built into `CaseFanPwmOutput` instances at startup and require full `systemctl restart` to refresh. Either rebuild outputs on reload (carefully — need to revert dropped outputs) or update the docs/log message to be explicit. | `__main__.py reload_config()`, `control_loop.py update_config()` |
 | 2 | IPC `_handle()` has no recv-size limit. A misbehaving local client could hang the IPC thread (won't affect main fan control loop because it runs in a separate thread). Suggested fix: cap at 4096 bytes. | `ipc.py _handle()` |
 | 3 | CPU sensor discovery failure produces a raw Python traceback to stderr instead of the cleaner `print(f"config error: {e}", file=sys.stderr); return 1` pattern used for config errors. Wrap `_build_loop()` with a sensor/output error catch. | `__main__.py main()` |
 | 4 | `_safely_write()`'s "write fails → revert" double-failure log path is not unit-tested. `FakeOutput.reject_writes()` exists but isn't exercised by any control-loop test. | `tests/unit/test_control_loop.py` |
 | 5 | No config `schema_version` field. Future breaking schema changes will produce confusing `ConfigError` messages instead of clean version-mismatch errors. | `config.py` |
-| 6 | No fan-tach feedback loop. The daemon writes PWM open-loop and doesn't notice if a fan is at 100 % PWM but 0 RPM (mechanical failure). Adding `fanN_input` monitoring would let it warn/escalate on stuck fans. Not in v1. | `outputs/case_fan.py` |
+| 6 | No fan-tach feedback loop. The daemon writes PWM open-loop and doesn't notice if a fan is at 100 % PWM but 0 RPM (mechanical failure). The only tach read is `Output.read_rpm()`, checked once after a zero-RPM kick-start (log-only warning). Continuous `fanN_input` monitoring would let it warn/escalate on stuck fans. Not in v1. | `outputs/case_fan.py`, `control_loop.py _warn_on_stalled_case_fans()` |
 | 7 | Manual mode is all-or-nothing (`MODE manual 60` writes to GPU + every case fan). The IPC protocol has room to extend (`MODE manual gpu 80`) without breaking compatibility, but no v1 use case demanded it. | `ipc.py _handle_mode()`, `control_loop.py Mode` |
 | 8 | No Prometheus / HTTP metrics endpoint. STATUS over IPC returns JSON parseable by a monitor, but there's no scrape endpoint. Worth revisiting if you want Grafana visibility. | new module |
 
@@ -143,7 +146,7 @@ The items below are larger v1 scope cuts and design boundaries (not bugs to fix 
 
 - **TDD discipline.** Every implementation task started with a failing test, then minimal implementation. Verified RED → GREEN explicitly. All commits keep the test suite at 100 % green. The control_loop test using `monkeypatch` on `time.monotonic` is the trickiest example.
 - **Atomic commits.** One logical change per commit. Commit messages follow conventional-commit style: `feat(scope):`, `fix(scope):`, `docs:`, `chore:`.
-- **Fail-loud safety philosophy.** Every error path resolves toward more cooling. Specifically: sensor read failure → 90 °C substitute, garbage temp → 30 s last-good then 90 °C, output write failure → revert that output and skip it. Never sleep a fan as a recovery action.
+- **Fail-loud safety philosophy.** Every error path resolves toward more cooling. Specifically: sensor read failure → 90 °C substitute, garbage temp → 30 s last-good then 90 °C, output write failure → revert that output and skip it. Never sleep a fan as a recovery action. Zero-RPM stopping is a normal-operation choice, never a recovery action: any sensor failure (`_SensorState.failed`) ends a stop on the same tick.
 - **Output / Sensor abstractions.** ABCs let the control loop be tested against `FakeSensor` / `FakeOutput` without touching real hardware. Real implementations only run in integration tests or production. The fakes in `tests/conftest.py` script readings, schedule failures, and record writes for assertion.
 - **No X11 / Coolbits dependency.** A central design choice. Reverting it would mean re-introducing `nvidia-settings`, X session detection, etc. — don't.
 - **NVML init/shutdown is process-lifetime.** Both `GpuNvmlSensor.__init__` and `GpuNvmlFanOutput.__init__` call `nvmlInit()` (NVML's ref-counted, so the second call is harmless). Neither calls `nvmlShutdown()`. Process exit cleans up. The failsafe script also calls `nvmlInit` and exits without `nvmlShutdown` — same reasoning.

@@ -11,11 +11,19 @@ PWM_MAX = 255  # hwmon PWM range is 0..255 regardless of vendor
 
 
 class CaseFanPwmOutput(Output):
-    def __init__(self, pwm_path: Path, enable_path: Path, min_duty_pct: int, label: str) -> None:
+    def __init__(
+        self,
+        pwm_path: Path,
+        enable_path: Path,
+        min_duty_pct: int,
+        label: str,
+        tach_path: Path | None = None,
+    ) -> None:
         self._pwm_path = pwm_path
         self._enable_path = enable_path
         self._min_duty_pct = min_duty_pct
         self._label = label
+        self._tach_path = tach_path
 
     @classmethod
     def from_config(
@@ -35,11 +43,14 @@ class CaseFanPwmOutput(Output):
                 raise OutputWriteError(
                     f"hwmon {cfg.hwmon_name} found at {entry} but pwm{cfg.pwm} missing"
                 )
+            # By hwmon convention pwmN drives the fan whose tach is fanN_input.
+            tach_path = entry / f"fan{cfg.pwm}_input"
             return cls(
                 pwm_path=pwm_path,
                 enable_path=enable_path,
                 min_duty_pct=cfg.min_duty_pct,
                 label=f"{cfg.hwmon_name}/pwm{cfg.pwm}",
+                tach_path=tach_path if tach_path.is_file() else None,
             )
         raise OutputWriteError(
             f"no hwmon_name {cfg.hwmon_name!r} found under {hwmon_root}"
@@ -63,3 +74,11 @@ class CaseFanPwmOutput(Output):
 
     def describe(self) -> str:
         return self._label
+
+    def read_rpm(self) -> int | None:
+        if self._tach_path is None:
+            return None
+        try:
+            return int(self._tach_path.read_text().strip())
+        except (OSError, ValueError):
+            return None

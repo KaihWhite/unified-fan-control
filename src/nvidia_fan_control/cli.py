@@ -61,9 +61,27 @@ def _cmd_status(socket_path: Path) -> int:
             extras.append(f"cpu_case={payload['cpu_case']}")
         if "gpu_case" in payload:
             extras.append(f"gpu_case={payload['gpu_case']}")
-        suffix = f"  ({', '.join(extras)} → max={payload['case_fan']})" if extras else ""
-        print(f"case fans:     {payload['case_fan']}%{suffix}")
+        # The curve max, not the written duty (which is 0 when stopped, kick duty when kicking).
+        curve_max = max(payload.get("cpu_case", 0), payload.get("gpu_case", 0))
+        suffix = f"  ({', '.join(extras)} → max={curve_max})" if extras else ""
+        state = payload.get("case_fan_state", "running")
+        if state == "stopped":
+            duty = f"stopped for {_fmt_duration(payload.get('case_fan_state_seconds', 0))}"
+        elif state == "kick-start":
+            duty = f"{payload['case_fan']}% kick-start"
+        else:
+            duty = f"{payload['case_fan']}%"
+        print(f"case fans:     {duty}{suffix}")
     return 0
+
+
+def _fmt_duration(seconds: int) -> str:
+    if seconds < 60:
+        return f"{seconds}s"
+    minutes = seconds // 60
+    if minutes < 60:
+        return f"{minutes}m"
+    return f"{minutes // 60}h{minutes % 60:02d}m"
 
 
 def _cmd_mode(socket_path: Path, args: argparse.Namespace) -> int:

@@ -129,3 +129,77 @@ def test_poll_interval_above_eight_rejected(tmp_path):
     p.write_text(bad)
     with pytest.raises(ConfigError, match="watchdog"):
         Config.load(p)
+
+
+# ── [zero_rpm] ──
+
+ZERO_RPM_TOML = VALID_TOML + textwrap.dedent("""
+    [zero_rpm]
+    enabled = true
+    cpu_stop_below_c = 42
+    gpu_stop_below_c = 48
+    start_hysteresis_c = 4
+    stop_after_seconds = 120
+    start_after_seconds = 20
+    cpu_start_now_c = 85
+    gpu_start_now_c = 70
+    kick_duty_pct = 60
+    kick_seconds = 6
+""")
+
+
+def test_zero_rpm_absent_means_disabled(tmp_path):
+    p = tmp_path / "c.toml"
+    p.write_text(VALID_TOML)
+    cfg = Config.load(p)
+    assert cfg.zero_rpm.enabled is False
+
+
+def test_zero_rpm_section_parsed(tmp_path):
+    p = tmp_path / "c.toml"
+    p.write_text(ZERO_RPM_TOML)
+    z = Config.load(p).zero_rpm
+    assert z.enabled is True
+    assert z.cpu_stop_below_c == 42
+    assert z.gpu_stop_below_c == 48
+    assert z.start_hysteresis_c == 4
+    assert z.stop_after_seconds == 120
+    assert z.start_after_seconds == 20
+    assert z.cpu_start_now_c == 85
+    assert z.gpu_start_now_c == 70
+    assert z.kick_duty_pct == 60
+    assert z.kick_seconds == 6
+
+
+def test_zero_rpm_enabled_alone_fills_in_defaults(tmp_path):
+    p = tmp_path / "c.toml"
+    p.write_text(VALID_TOML + "\n[zero_rpm]\nenabled = true\n")
+    z = Config.load(p).zero_rpm
+    assert z.enabled is True
+    # Start-now thresholds must sit above the normal start thresholds.
+    assert z.cpu_start_now_c >= z.cpu_stop_below_c + z.start_hysteresis_c
+    assert z.gpu_start_now_c >= z.gpu_stop_below_c + z.start_hysteresis_c
+
+
+@pytest.mark.parametrize(
+    "old, new, match",
+    [
+        ("enabled = true", 'enabled = "yes"', "zero_rpm.enabled"),
+        ("kick_duty_pct = 60", "kick_duty_pct = 0", "zero_rpm.kick_duty_pct"),
+        ("kick_duty_pct = 60", "kick_duty_pct = 101", "zero_rpm.kick_duty_pct"),
+        ("stop_after_seconds = 120", "stop_after_seconds = -1", "zero_rpm.stop_after_seconds"),
+        ("start_after_seconds = 20", "start_after_seconds = 2.5", "zero_rpm.start_after_seconds"),
+        ("start_hysteresis_c = 4", "start_hysteresis_c = -1", "zero_rpm.start_hysteresis_c"),
+        ("cpu_stop_below_c = 42", "cpu_stop_below_c = 200", "zero_rpm.cpu_stop_below_c"),
+        # 42 + 4 hysteresis = 46 normal start; a start-now of 45 would be below it.
+        ("cpu_start_now_c = 85", "cpu_start_now_c = 45", "zero_rpm.cpu_start_now_c"),
+        ("gpu_start_now_c = 70", "gpu_start_now_c = 50", "zero_rpm.gpu_start_now_c"),
+    ],
+)
+def test_zero_rpm_invalid_values_rejected(tmp_path, old, new, match):
+    bad = ZERO_RPM_TOML.replace(old, new)
+    assert bad != ZERO_RPM_TOML
+    p = tmp_path / "c.toml"
+    p.write_text(bad)
+    with pytest.raises(ConfigError, match=match):
+        Config.load(p)

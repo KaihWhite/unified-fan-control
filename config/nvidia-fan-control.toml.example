@@ -51,3 +51,18 @@ min_duty_pct = 20
 hwmon_name   = "nct6798"
 pwm          = 3
 min_duty_pct = 20
+
+# Optional: let the case fans stop entirely while both chips are cool.
+# Check first that your fans really stop at 0% PWM and restart from a
+# standstill at kick_duty_pct — see README "Zero-RPM case fans".
+[zero_rpm]
+enabled             = false
+cpu_stop_below_c    = 45   # stop when CPU < this AND GPU < gpu_stop_below_c ...
+gpu_stop_below_c    = 50
+stop_after_seconds  = 180  # ... continuously for this long
+start_hysteresis_c  = 5    # restart when either chip >= its stop temp + this ...
+start_after_seconds = 30   # ... continuously for this long (short spikes ignored)
+cpu_start_now_c     = 80   # restart immediately at these temps (or on sensor failure)
+gpu_start_now_c     = 75
+kick_duty_pct       = 50   # on restart, run at max(kick, curve) ...
+kick_seconds        = 4    # ... for this long, then follow the curve

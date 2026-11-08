@@ -106,3 +106,24 @@ def test_case_fan_write_failure_raises(tmp_path):
     (tmp_path / "hwmon0" / "pwm2").chmod(0o400)
     with pytest.raises(OutputWriteError):
         out.write(60)
+
+
+def test_case_fan_read_rpm_reads_matching_tach(tmp_path):
+    h = _make_pwm_hwmon(tmp_path, 0, "nct6798", pwm=2)
+    (h / "fan2_input").write_text("645\n")
+    cfg = CaseFanOutputCfg(hwmon_name="nct6798", pwm=2, min_duty_pct=20)
+    out = CaseFanPwmOutput.from_config(cfg, hwmon_root=tmp_path)
+
+    assert out.read_rpm() == 645
+
+
+def test_case_fan_read_rpm_none_without_tach(tmp_path):
+    _make_pwm_hwmon(tmp_path, 0, "nct6798", pwm=2)
+    cfg = CaseFanOutputCfg(hwmon_name="nct6798", pwm=2, min_duty_pct=20)
+    out = CaseFanPwmOutput.from_config(cfg, hwmon_root=tmp_path)
+
+    assert out.read_rpm() is None
+
+
+def test_output_without_tach_reports_none():
+    assert _Recorder().read_rpm() is None

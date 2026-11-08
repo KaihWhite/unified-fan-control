@@ -30,6 +30,7 @@ Each curve is independently tunable, so you can encode "70°C is hot for a CPU b
   - [Find your hardware](#find-your-hardware)
   - [Schema reference](#schema-reference)
 - [Tune your fans](#tune-your-fans)
+- [Zero-RPM case fans (optional)](#zero-rpm-case-fans-optional)
 - [Use](#use)
 - [Modes](#modes)
 - [Restart vs reload](#restart-vs-reload)
@@ -66,7 +67,7 @@ A single Python process is started by systemd at `multi-user.target`. Every 2 se
    - **GPU fan curve** (driven by GPU temp only)
    - **Case-fan CPU contribution curve** (driven by CPU temp)
    - **Case-fan GPU contribution curve** (driven by GPU temp)
-4. Writes case-fan duty as `max(cpu_case_curve, gpu_case_curve)` to every configured PWM channel
+4. Writes case-fan duty as `max(cpu_case_curve, gpu_case_curve)` to every configured PWM channel — or 0 % while the optional [zero-RPM mode](#zero-rpm-case-fans-optional) has them stopped
 5. Writes GPU fan duty via `nvmlDeviceSetFanSpeed_v2`
 6. Writes mode state to `/var/lib/nvidia-fan-control/mode` (so a restart preserves your last manual/auto/curve choice)
 7. Notifies systemd's watchdog (`WATCHDOG=1`)
@@ -275,9 +276,21 @@ min_duty_pct = 30          # if 0 < curve_output < min_duty_pct, clamp UP to min
 hwmon_name   = "nct6798"
 pwm          = 2
 min_duty_pct = 20
+
+[zero_rpm]                 # optional; whole section may be omitted (= disabled)
+enabled             = false
+cpu_stop_below_c    = 45   # stop when CPU < this AND GPU < gpu_stop_below_c ...
+gpu_stop_below_c    = 50
+stop_after_seconds  = 180  # ... continuously for this long
+start_hysteresis_c  = 5    # restart when either chip >= its stop temp + this ...
+start_after_seconds = 30   # ... continuously for this long (short spikes ignored)
+cpu_start_now_c     = 80   # restart immediately at these temps (or on sensor failure)
+gpu_start_now_c     = 75
+kick_duty_pct       = 50   # on restart, run at max(kick, curve) ...
+kick_seconds        = 4    # ... for this long, then follow the curve
 ```
 
-After any edit, see [Restart vs reload](#restart-vs-reload) for whether you need `nvfanctl reload` (curves) or `sudo systemctl restart nvidia-fan-control` (output topology / `min_duty_pct`).
+After any edit, see [Restart vs reload](#restart-vs-reload) for whether you need `nvfanctl reload` (curves, `[zero_rpm]`) or `sudo systemctl restart nvidia-fan-control` (output topology / `min_duty_pct`).
 
 ---
 
@@ -330,6 +343,32 @@ Compare the duties the daemon picks against fan RPM and chip temperatures. Tune 
 
 ---
 
+## Zero-RPM case fans (optional)
+
+On a machine that spends most of its day idle, the case fans can stop entirely while both chips are cool — fewer run-hours on the bearings, less dust pulled in, and silence. It's off by default; turn it on with `enabled = true` in `[zero_rpm]` (see [Schema reference](#schema-reference)) and `nvfanctl reload`. Only the `[[outputs.case_fans]]` channels are affected; the GPU fan keeps following `gpu_fan`, and unmanaged channels (AIO pump/radiator) are never touched.
+
+How it behaves, with the default thresholds:
+
+- **Stop:** CPU < 45 °C **and** GPU < 50 °C for 3 minutes straight → case fans go to 0 %.
+- **Restart:** either chip ≥ 5 °C above its stop temperature (CPU ≥ 50 °C, GPU ≥ 55 °C) for 30 seconds straight. A 10-second build spike doesn't count — the 30 s window starts over whenever temps drop back.
+- **Restart immediately:** CPU ≥ 80 °C, GPU ≥ 75 °C, or any sensor failure (after the usual 30 s last-good hold). Fail-loud still wins.
+- **In between:** temperatures between the stop and restart thresholds keep whatever state the fans are in. That gap is what stops the fans from flapping on and off.
+- **Kick-start:** a stopped fan needs more push to start than a spinning one needs to keep going, so a restart runs the fans at `max(kick_duty_pct, curve)` for `kick_seconds` before returning to the curve and `min_duty_pct` floors. After the kick, the daemon reads each fan's `fanN_input` and logs a warning if one still reads 0 RPM.
+
+Before relying on it, check on your hardware that each fan really stops at 0 % PWM (some PWM fans keep a minimum speed) and restarts from a standstill at `kick_duty_pct`:
+
+```bash
+nvfanctl mode manual 0;  sleep 10; cat /sys/class/hwmon/<your-hwmon>/fan{1,2}_input   # expect 0
+nvfanctl mode manual 50; sleep 4;  cat /sys/class/hwmon/<your-hwmon>/fan{1,2}_input   # expect > 0
+nvfanctl mode curve
+```
+
+(`manual 0` also asks the GPU fan for 0 %. Many NVIDIA cards have a 30 % floor, so expect `write failed ... reverting` log lines while the GPU fan is handed back to the driver — harmless for this check.)
+
+While fans are stopped, also keep an eye on NVMe temperatures (`/sys/class/hwmon/*/temp*_input` for `nvme`) — with the case fans and a zero-RPM GPU both idle, case airflow comes only from the PSU and any AIO fans.
+
+---
+
 ## Use
 
 ```
@@ -337,7 +376,7 @@ nvfanctl status                  # current temps and fan duties
 nvfanctl mode curve              # use the configured curves (default at startup)
 nvfanctl mode manual 60          # fix all fans at 60%
 nvfanctl mode auto               # hand control back to driver / BIOS
-nvfanctl reload                  # reload /etc/nvidia-fan-control.toml (curves only)
+nvfanctl reload                  # reload /etc/nvidia-fan-control.toml (curves + [zero_rpm])
 ```
 
 The selected mode persists across daemon restarts (saved to `/var/lib/nvidia-fan-control/mode`).
@@ -353,6 +392,13 @@ cpu temp:      52.0°C
 gpu temp:      48.0°C
 gpu fan:       35%
 case fans:     35%  (cpu_case=30, gpu_case=35 → max=35)
+```
+
+With zero-RPM enabled, the case-fans line also shows when the fans are stopped or kick-starting (`max=` is always the curve value, not what's written):
+
+```
+case fans:     stopped for 12m  (cpu_case=20, gpu_case=20 → max=20)
+case fans:     50% kick-start  (cpu_case=35, gpu_case=20 → max=35)
 ```
 
 ---
@@ -391,12 +437,13 @@ This is a real distinction worth understanding:
 |---|---|---|
 | Edit a curve's anchors | ✓ | ✓ (also works) |
 | Change `poll_interval_seconds` | ✓ | ✓ |
+| Change anything in `[zero_rpm]` | ✓ (a stopped fan kick-starts if you disable it) | ✓ |
 | Add a new `[[outputs.case_fans]]` entry | ✗ — won't take effect | ✓ required |
 | Remove an `[[outputs.case_fans]]` entry | ✗ — daemon keeps writing the old channel | ✓ required (failsafe runs on stop, returning the channel to BIOS) |
 | Change a `min_duty_pct` | ✗ — old value frozen on the output instance | ✓ required |
 | Change `hwmon_name` or `pwm` on an existing entry | ✗ | ✓ required |
 
-**Reload only updates curve evaluation.** Output topology (which channels are managed, with what minimum duty) is built into in-memory `CaseFanPwmOutput` instances at startup. To change them, you need a full restart so the daemon constructs fresh outputs from the new config.
+**Reload only updates curve evaluation and `[zero_rpm]` behavior.** Output topology (which channels are managed, with what minimum duty) is built into in-memory `CaseFanPwmOutput` instances at startup. To change them, you need a full restart so the daemon constructs fresh outputs from the new config.
 
 This is a known limitation — see [Known limitations](#known-limitations).
 
@@ -567,11 +614,11 @@ CLAUDE.md
 
 ## Known limitations
 
-- **Hot-reload is partial.** `nvfanctl reload` (and SIGHUP) re-read the config file but only the curve definitions take effect on the next tick. Per-output config (`min_duty_pct`, the list of `[[outputs.case_fans]]` entries themselves) is built once at startup and requires `sudo systemctl restart nvidia-fan-control` to refresh. See [Restart vs reload](#restart-vs-reload).
+- **Hot-reload is partial.** `nvfanctl reload` (and SIGHUP) re-read the config file but only the curve definitions and `[zero_rpm]` settings take effect on the next tick. Per-output config (`min_duty_pct`, the list of `[[outputs.case_fans]]` entries themselves) is built once at startup and requires `sudo systemctl restart nvidia-fan-control` to refresh. See [Restart vs reload](#restart-vs-reload).
 - **Manual mode is all-or-nothing.** `nvfanctl mode manual 60` writes 60% to GPU fan AND every case-fan PWM. There's no per-output manual override in v1. The IPC protocol leaves room to extend this (e.g., `MODE manual gpu 80`) without breaking compatibility.
 - **No metrics endpoint.** No Prometheus exporter or HTTP status endpoint. The IPC `STATUS` response is JSON, parseable if you need to scrape it from a monitoring agent — but there's no first-class scrape interface.
 - **Single GPU support per `device_index`.** Multi-GPU setups would need per-device output entries, not currently in the schema.
-- **No fan-tach feedback loop.** The daemon writes PWM duties open-loop; it doesn't read `fan*_input` to detect a stuck fan that's at 100% PWM but 0 RPM. Adding tach-based detection is an open enhancement.
+- **No fan-tach feedback loop.** The daemon writes PWM duties open-loop. The only tach read is a one-shot check after a [zero-RPM](#zero-rpm-case-fans-optional) kick-start, which logs a warning if a fan still reads 0 RPM; there's no continuous detection of a stuck fan at 100% PWM but 0 RPM. Full tach-based detection is an open enhancement.
 Tracked follow-ups (cosmetic + tuning) live in `TODO.md`.
 
 ---

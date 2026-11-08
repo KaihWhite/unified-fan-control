@@ -52,3 +52,14 @@ The 35 % floor was chosen as a compromise between "loud enough to spin" and "qui
   ```bash
   sudo systemctl restart nvidia-fan-control
   ```
+
+---
+
+## 3. Verify zero-RPM on the dev machine's fans
+
+**Severity:** Watch — feature is implemented and unit-tested, but the hardware behavior it depends on hasn't been confirmed on this machine.
+
+**What needs confirming** (README "Zero-RPM case fans" has the commands):
+- `pwm1` and `pwm2` actually stop at 0 % PWM. Some PWM fans keep a minimum speed at 0 % duty; if so, zero-RPM does nothing for that fan.
+- Both restart from a standstill at `kick_duty_pct = 50`. `pwm1` stalls at 20 % and spins at ≥ 40 % when already running (see item 2); starting from a stop needs more. If the journal ever shows `reads 0 RPM after kick-start`, raise `kick_duty_pct` (hot-reloadable).
+- NVMe temps (`hwmon2`, `hwmon3`) stay reasonable during long stops — with the case fans stopped and the GPU fans idle, case airflow comes only from the PSU and the AIO fan.

@@ -24,6 +24,28 @@ class CaseFanOutput:
 
 
 @dataclass(frozen=True)
+class ZeroRpmConfig:
+    """Lets the case fans stop entirely while both chips are cool.
+
+    Stop: CPU < cpu_stop_below_c AND GPU < gpu_stop_below_c for stop_after_seconds.
+    Start: either chip >= its stop threshold + start_hysteresis_c for
+    start_after_seconds, or immediately at cpu/gpu_start_now_c or on sensor
+    failure. Restart writes max(kick_duty_pct, curve) for kick_seconds.
+    """
+
+    enabled: bool = False
+    cpu_stop_below_c: int = 45
+    gpu_stop_below_c: int = 50
+    start_hysteresis_c: int = 5
+    stop_after_seconds: int = 180
+    start_after_seconds: int = 30
+    cpu_start_now_c: int = 80
+    gpu_start_now_c: int = 75
+    kick_duty_pct: int = 50
+    kick_seconds: int = 4
+
+
+@dataclass(frozen=True)
 class Config:
     poll_interval_seconds: int
     log_level: str
@@ -33,6 +55,7 @@ class Config:
     cpu_case_curve: tuple[tuple[int, int], ...]
     gpu_case_curve: tuple[tuple[int, int], ...]
     case_fan_outputs: tuple[CaseFanOutput, ...]
+    zero_rpm: ZeroRpmConfig = ZeroRpmConfig()
 
     @classmethod
     def load(cls, path: Path) -> "Config":
@@ -79,6 +102,8 @@ class Config:
             raise ConfigError("at least one [[outputs.case_fans]] entry is required")
         case_fan_outputs = tuple(_validate_output(o, i) for i, o in enumerate(outputs))
 
+        zero_rpm = _validate_zero_rpm(raw.get("zero_rpm", {}))
+
         return cls(
             poll_interval_seconds=poll,
             log_level=log_level,
@@ -88,7 +113,47 @@ class Config:
             cpu_case_curve=cpu_case,
             gpu_case_curve=gpu_case,
             case_fan_outputs=case_fan_outputs,
+            zero_rpm=zero_rpm,
         )
+
+
+def _validate_zero_rpm(raw: Any) -> ZeroRpmConfig:
+    if not isinstance(raw, dict):
+        raise ConfigError("[zero_rpm] must be a table")
+    defaults = ZeroRpmConfig()
+
+    enabled = raw.get("enabled", defaults.enabled)
+    if not isinstance(enabled, bool):
+        raise ConfigError("zero_rpm.enabled must be true or false")
+
+    def int_in(key: str, lo: int, hi: int) -> int:
+        value = raw.get(key, getattr(defaults, key))
+        if not isinstance(value, int) or isinstance(value, bool) or not (lo <= value <= hi):
+            raise ConfigError(f"zero_rpm.{key} must be an integer {lo}-{hi}, got {value!r}")
+        return value
+
+    z = ZeroRpmConfig(
+        enabled=enabled,
+        cpu_stop_below_c=int_in("cpu_stop_below_c", 0, 110),
+        gpu_stop_below_c=int_in("gpu_stop_below_c", 0, 110),
+        start_hysteresis_c=int_in("start_hysteresis_c", 0, 50),
+        stop_after_seconds=int_in("stop_after_seconds", 0, 86400),
+        start_after_seconds=int_in("start_after_seconds", 0, 3600),
+        cpu_start_now_c=int_in("cpu_start_now_c", 0, 110),
+        gpu_start_now_c=int_in("gpu_start_now_c", 0, 110),
+        kick_duty_pct=int_in("kick_duty_pct", 1, 100),
+        kick_seconds=int_in("kick_seconds", 0, 60),
+    )
+
+    for chip in ("cpu", "gpu"):
+        start = getattr(z, f"{chip}_stop_below_c") + z.start_hysteresis_c
+        start_now = getattr(z, f"{chip}_start_now_c")
+        if start_now < start:
+            raise ConfigError(
+                f"zero_rpm.{chip}_start_now_c ({start_now}) must be >= "
+                f"{chip}_stop_below_c + start_hysteresis_c ({start})"
+            )
+    return z
 
 
 def _validate_curve(curves: dict[str, Any], name: str) -> tuple[tuple[int, int], ...]:

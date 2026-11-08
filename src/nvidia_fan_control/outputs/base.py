@@ -22,3 +22,7 @@ class Output(ABC):
     @abstractmethod
     def describe(self) -> str:
         """Short human-readable identifier for status output and logging."""
+
+    def read_rpm(self) -> int | None:
+        """Current tach reading in RPM, or None if this output has no readable tach."""
+        return None
