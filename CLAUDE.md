@@ -106,14 +106,14 @@ Threading: main thread runs the tick loop; IPC server runs in a daemon thread. A
 
 ## Hardware findings on the dev machine
 
-The original dev machine: Pop!_OS, Asus board, NCT6798 super-IO chip at `/sys/class/hwmon/hwmon5`, 2-fan NVIDIA GPU, AIO CPU cooler, AMD CPU (k10temp at hwmon4).
+The original dev machine: Pop!_OS, ASUS PRIME Z690-P WIFI D4, NCT6798 super-IO chip at `/sys/class/hwmon/hwmon5` (BIOS runs its headers in `pwmN_enable = 5`, SmartFan IV), RTX 3080 (2 fans, 30 % minimum), AIO CPU cooler, Intel i5-13600K (coretemp at hwmon4). Zero-RPM is enabled there with default thresholds. Channel → physical header mapping is inferred from RPMs, not verified (`TODO.md` #5).
 
 | Channel | Tach at boot (BIOS) | Behavior under daemon control | Verdict |
 |---|---|---|---|
-| pwm1 / fan1 | 703 RPM | stalls at 20 %, spins at ≥ 40 % | floor 35 % in current config — borderline; tracked in `TODO.md` |
-| pwm2 / fan2 | 783 RPM | spins fine at 20 % | floor 20 %, no issue |
+| pwm1 / fan1 | 703 RPM | stalls at 20 % when running; starts from standstill at 35 %; stops at 0 % | floor 35 %; zero-RPM stops it at idle |
+| pwm2 / fan2 | 783 RPM | spins fine at 20 %; does **not** stop at 0 % (built-in ~645 RPM minimum) | floor 20 %; zero-RPM can't stop it in PWM mode |
 | pwm3 | (channel does not exist) | — | omitted from config |
-| pwm4 / fan4 | 708 RPM | only spins at 100 % duty (0 RPM at 80 %) | **removed from config** — likely failing fan, bad cable, or unusual header mapping |
+| pwm4 / fan4 | 708 RPM | May sweep: only spun at 100 % duty (0 RPM at 80 %). Later under BIOS: 62 % duty → 785 RPM, tracking duty changes | **not in config** — May conclusion now doubtful; re-test pending (`TODO.md` #5) |
 | pwm5, pwm7 | 0 RPM | — | unconnected |
 | pwm6 / fan6 | 2216 RPM | left untouched | likely AIO pump or radiator fan; deliberately not in config |
 

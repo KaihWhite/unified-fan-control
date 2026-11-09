@@ -28,18 +28,16 @@ API is unchanged — this is a rename of the upstream package, not a behavior ch
 
 ## 2. Re-evaluate `pwm1` minimum-duty floor
 
-**Severity:** Watch — borderline, not currently failing.
+**Severity:** Watch — low; not failing.
 
-**Observed:** At idle on the dev machine (case fans commanded to 20 %, floor lifts pwm1 to 35 %), `fan1` was reading **419 RPM** vs. its **703 RPM under BIOS at boot**. Spinning, but well below the BIOS-managed baseline and close to the stall threshold for this header.
+**Observed:** At its 35 % floor `fan1` runs at ~410 RPM, vs. **703 RPM under BIOS at boot** — well below the BIOS baseline and near this header's stall point. With zero-RPM enabled (item 3), fan1 is stopped at idle instead, so the floor only applies after a restart while the curve sits at its minimum. The supervised test (2026-11-08) showed fan1 **starts from a standstill at 35 %** (~353 RPM within 2 s, settling ~405), so the floor is adequate.
 
-**Stall-threshold testing on this machine** (the data point that motivated the 35 % floor):
+**Stall-threshold testing on this machine:**
 
 | Channel | BIOS-baseline RPM | Daemon-controlled behavior | Floor in config |
 |---|---|---|---|
-| pwm1 / fan1 | 703 RPM | stalls at 20 %, spins at ≥ 40 % | **35 % — borderline** |
-| pwm2 / fan2 | 783 RPM | spins reliably at 20 % | 20 % — solid |
-
-The 35 % floor was chosen as a compromise between "loud enough to spin" and "quiet at idle". Under load the curve drives the duty above the floor, so this is only relevant at idle.
+| pwm1 / fan1 | 703 RPM | stalls at 20 % when running; starts from standstill at 35 %; stops at 0 % | 35 % — adequate |
+| pwm2 / fan2 | 783 RPM | spins reliably at 20 %; **does not stop at 0 %** (built-in ~645 RPM minimum, the same speed as at 20 %) | 20 % — solid |
 
 **What to do:**
 - Re-check under load — open a GPU-heavy workload, then run:
@@ -55,11 +53,32 @@ The 35 % floor was chosen as a compromise between "loud enough to spin" and "qui
 
 ---
 
-## 3. Verify zero-RPM on the dev machine's fans
+## 3. Zero-RPM: daily-use watch items
 
-**Severity:** Watch — feature is implemented and unit-tested, but the hardware behavior it depends on hasn't been confirmed on this machine.
+**Severity:** Watch — enabled on the dev machine with the default thresholds; supervised hardware test passed (2026-11-08).
 
-**What needs confirming** (README "Zero-RPM case fans" has the commands):
-- `pwm1` and `pwm2` actually stop at 0 % PWM. Some PWM fans keep a minimum speed at 0 % duty; if so, zero-RPM does nothing for that fan.
-- Both restart from a standstill at `kick_duty_pct = 50`. `pwm1` stalls at 20 % and spins at ≥ 40 % when already running (see item 2); starting from a stop needs more. If the journal ever shows `reads 0 RPM after kick-start`, raise `kick_duty_pct` (hot-reloadable).
-- NVMe temps (`hwmon2`, `hwmon3`) stay reasonable during long stops — with the case fans stopped and the GPU fans idle, case airflow comes only from the PSU and the AIO fan.
+**Confirmed on this machine:** fan1 stops at 0 % and restarts from a standstill with the 50 % kick (0 → 543 RPM within 2 s); short spikes (4 or 20 threads × 10 s) don't wake the fans; sustained load restarts them after 30 s; a 16-minute stop showed no thermal side-effects (CPU 36–41 °C, GPU 36–37 °C, NVMe 30–33 °C). fan2 can't stop in PWM mode (item 2), so it keeps idling at its minimum.
+
+**Still to watch:**
+- A 20-thread `yes` burst peaked at 72 °C, 8 °C under `cpu_start_now_c = 80`. AVX-heavy builds run hotter; if their short bursts cross 80 °C the fans will wake on everyday spikes — raise `cpu_start_now_c` (hot-reloadable) if `journalctl -u nvidia-fan-control | grep "case fans starting (cpu"` shows that happening.
+- `reads 0 RPM after kick-start` for fan1 in the journal → raise `kick_duty_pct`.
+- `nvfanctl status` says `stopped` while fan2 still spins at its minimum. Showing per-fan RPM (`Output.read_rpm()`) in STATUS would make that honest.
+
+---
+
+## 4. Revert writes `pwmN_enable = 2`, but this board's BIOS uses `5`
+
+**Severity:** Likely bug — affects the failsafe's "back to BIOS" guarantee; needs verification.
+
+**Observed:** On the dev machine (ASUS PRIME Z690-P WIFI D4, NCT6798), the BIOS runs its headers in `pwmN_enable = 5` (SmartFan IV; seen on the unmanaged pwm4/pwm6). `CaseFanPwmOutput.revert()` — used by `auto` mode and the `ExecStopPost=` failsafe — writes `2` (thermal cruise), whose parameters the BIOS may never have configured. So "reverted to BIOS" probably isn't the BIOS curve.
+
+**What to do:** after `nvfanctl mode auto`, compare pwm1/pwm2 duty and RPM against a fresh boot under BIOS control. Likely fix: record each channel's original `pwmN_enable` at startup and restore that value on revert (the standalone failsafe would need it persisted, e.g. under `/var/lib/nvidia-fan-control/`).
+
+---
+
+## 5. Identify fan headers; re-test pwm4
+
+**Severity:** Tuning — deferred.
+
+- The channel → physical header mapping is inferred, not verified. On Asus NCT6798 boards channel 2 is often `CPU_FAN`, where AIO radiator fans usually connect — so fan2 may be the radiator fan rather than a case fan. Confirm via the BIOS Monitor page (RPM per named header) or by checking the cables before changing fan2 (e.g. switching it to DC/voltage mode so it can stop).
+- pwm4 was dropped in May as "only spins at 100 %", but under BIOS control on 2026-11-08 it ran at 62 % duty → 785 RPM and tracked duty changes. Re-test it with the stop/restart/floor checks; if it passes, add it to `[[outputs.case_fans]]`.
