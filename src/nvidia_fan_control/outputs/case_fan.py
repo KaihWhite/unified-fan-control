@@ -15,8 +15,10 @@ log = logging.getLogger(__name__)
 
 PWM_MAX = 255  # hwmon PWM range is 0..255 regardless of vendor
 PWM_ENABLE_MANUAL = 1  # hwmon ABI; 0 = full speed, 2+ = driver-specific automatic modes
-# Each channel's native (pre-daemon) pwmN_enable value, keyed by output label.
-# Written by the daemon at startup, read by the standalone failsafe.
+# Every channel the daemon controls, keyed by output label, with its native
+# (pre-daemon) pwmN_enable value or null if unknown. Rewritten by the daemon at
+# startup; read by the standalone failsafe, which reverts every listed channel —
+# including ones since removed from the config.
 NATIVE_ENABLE_PATH = Path("/var/lib/nvidia-fan-control/pwm_enable.json")
 
 
@@ -24,8 +26,25 @@ def native_enable_key(cfg: CaseFanOutputCfg) -> str:
     return f"{cfg.hwmon_name}/pwm{cfg.pwm}"
 
 
-def load_native_enables(path: Path) -> dict[str, int]:
-    """Saved native pwmN_enable values; {} if the file is missing, unreadable or invalid."""
+def parse_native_enable_key(key: str) -> tuple[str, int] | None:
+    """Inverse of native_enable_key(): ("nct6798", 1) for "nct6798/pwm1", else None."""
+    hwmon_name, sep, pwm = key.rpartition("/pwm")
+    # str(int(pwm)) == pwm: canonical form only ("pwm1", not "pwm01"), so a parsed
+    # key always round-trips to the same native_enable_key().
+    if not sep or not hwmon_name or not pwm.isdigit() or str(int(pwm)) != pwm or int(pwm) < 1:
+        return None
+    return hwmon_name, int(pwm)
+
+
+def _valid_native(v: object) -> bool:
+    if v is None:
+        return True
+    return isinstance(v, int) and not isinstance(v, bool) and v >= 0 and v != PWM_ENABLE_MANUAL
+
+
+def load_native_enables(path: Path) -> dict[str, int | None]:
+    """Saved channels → native pwmN_enable (None = unknown); {} if the file is missing,
+    unreadable or invalid. Entries with a malformed key or value are dropped."""
     try:
         raw = json.loads(path.read_text())
     except (OSError, ValueError):
@@ -35,20 +54,16 @@ def load_native_enables(path: Path) -> dict[str, int]:
     return {
         k: v
         for k, v in raw.items()
-        if isinstance(k, str)
-        and isinstance(v, int)
-        and not isinstance(v, bool)
-        and v >= 0
-        and v != PWM_ENABLE_MANUAL
+        if isinstance(k, str) and parse_native_enable_key(k) is not None and _valid_native(v)
     }
 
 
 def save_native_enables(path: Path, outputs: Iterable["CaseFanPwmOutput"]) -> None:
-    """Atomically persist the known native modes (unknown ones are never written)."""
-    known = {o.describe(): o.native_enable for o in outputs if o.native_enable is not None}
+    """Atomically record every controlled channel and its native mode (null if unknown)."""
+    entries = {o.describe(): o.native_enable for o in outputs}
     path.parent.mkdir(parents=True, exist_ok=True)
     tmp = path.with_name(path.name + ".tmp")
-    tmp.write_text(json.dumps(known, indent=2, sort_keys=True) + "\n")
+    tmp.write_text(json.dumps(entries, indent=2, sort_keys=True) + "\n")
     os.replace(tmp, path)
 
 

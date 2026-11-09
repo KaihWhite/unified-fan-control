@@ -439,7 +439,7 @@ This is a real distinction worth understanding:
 | Change `poll_interval_seconds` | ✓ | ✓ |
 | Change anything in `[zero_rpm]` | ✓ (a stopped fan kick-starts if you disable it) | ✓ |
 | Add a new `[[outputs.case_fans]]` entry | ✗ — won't take effect | ✓ required |
-| Remove an `[[outputs.case_fans]]` entry | ✗ — daemon keeps writing the old channel | ✓ required (failsafe runs on stop, returning the channel to BIOS) |
+| Remove an `[[outputs.case_fans]]` entry | ✗ — daemon keeps writing the old channel | ✓ required (the failsafe runs on stop and returns the channel to BIOS — it reverts every channel the stopping daemon controlled, not just those still in the edited config) |
 | Change a `min_duty_pct` | ✗ — old value frozen on the output instance | ✓ required |
 | Change `hwmon_name` or `pwm` on an existing entry | ✗ | ✓ required |
 
@@ -468,10 +468,10 @@ This script runs after **every** daemon stop, including:
 What it does:
 
 1. Loads the same config the daemon was using
-2. For each `[[outputs.case_fans]]` entry: restores the channel's **native** `pwm{N}_enable` mode — the value the BIOS had set, recorded by the daemon at startup (before it switches the channel to manual) in `/var/lib/nvidia-fan-control/pwm_enable.json`. The BIOS's own fan curve, still programmed in the chip, takes over again.
+2. For every case-fan channel the stopping daemon controlled — listed in `/var/lib/nvidia-fan-control/pwm_enable.json` — plus every `[[outputs.case_fans]]` entry in the config: restores the channel's **native** `pwm{N}_enable` mode, the value the BIOS had set, recorded by the daemon at startup (before it switches the channel to manual). The BIOS's own fan curve, still programmed in the chip, takes over again. Using the recorded list means a fan you removed from the config before `systemctl restart` is still handed back; channels in neither list are never touched.
 3. For the GPU: calls `nvmlDeviceSetDefaultFanSpeed_v2` (NVIDIA driver regains control)
 
-The native mode is chip- and BIOS-specific: for example, ASUS boards with an NCT6798 run their headers in mode `5` (SmartFan IV), while `2` on that chip is an unconfigured "thermal cruise" mode that can pin a fan at 100 % or 0 %. That's why it's recorded rather than assumed. If the native mode is unknown — the channel was already in manual mode at daemon startup and nothing was saved — revert runs that fan at **full speed** instead, and the daemon logs a warning at startup; a reboot lets it record the BIOS mode.
+The native mode is chip- and BIOS-specific: for example, ASUS boards with an NCT6798 run their headers in mode `5` (SmartFan IV), while `2` on that chip is an unconfigured "thermal cruise" mode that can pin a fan at 100 % or 0 %. That's why it's recorded rather than assumed. If the native mode is unknown — the channel was already in manual mode at daemon startup and nothing was saved (it's recorded as `null`) — revert runs that fan at **full speed** instead, including after it's been removed from the config, and the daemon logs a warning at startup; a reboot lets it record the BIOS mode.
 
 The daemon is configured with `Restart=on-failure RestartSec=2`, so a crash is followed by failsafe + automatic restart within ~3-5 seconds. During that gap, fans are on BIOS/driver — never stuck at 0%.
 

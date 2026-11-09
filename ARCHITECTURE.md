@@ -92,7 +92,8 @@ sensors/gpu.py        GpuNvmlSensor (lazy pynvml import)
 
 outputs/base.py       Output ABC (+ optional read_rpm(), default None), OutputWriteError
 outputs/case_fan.py   CaseFanPwmOutput (writes pwmN + pwmN_enable; captures the native pwmN_enable at
-                      construction for revert(); read_rpm() reads fanN_input); load/save_native_enables()
+                      construction for revert(); read_rpm() reads fanN_input); load/save_native_enables(),
+                      native_enable_key()/parse_native_enable_key()
 outputs/gpu_fan.py    GpuNvmlFanOutput (NVML fan control, multi-fan iteration)
 ```
 
@@ -130,7 +131,7 @@ The 30-second grace period in `_SensorState` covers transient hiccups (NVML blip
 `src/nvidia_fan_control/failsafe.py` is invoked by the systemd unit's `ExecStopPost=`. It:
 
 1. Loads the same config the daemon was using.
-2. For each `[[outputs.case_fans]]` entry, restores the channel's native `pwm{N}_enable` mode from `/var/lib/nvidia-fan-control/pwm_enable.json` (BIOS regains control with its own programmed curve).
+2. For every channel in `/var/lib/nvidia-fan-control/pwm_enable.json` (what the stopping daemon controlled) plus every `[[outputs.case_fans]]` entry in the current config, restores the channel's native `pwm{N}_enable` mode (BIOS regains control with its own programmed curve). The config alone isn't enough: it may have been edited — a fan removed — before the restart that triggered the failsafe.
 3. For the GPU, calls `nvmlDeviceSetDefaultFanSpeed_v2` (NVIDIA driver regains control).
 
 It runs on **every** stop — clean exit, `SIGTERM`, `kill -9`, watchdog kill, uncaught exception. It is also safe to invoke manually as a recovery tool:
@@ -165,7 +166,7 @@ The socket protocol is intentionally text-line, not JSON-RPC or protobuf. Keeps 
 
 `/var/lib/nvidia-fan-control/mode` stores the current mode (and manual duty, if applicable) as a single line of text. The daemon writes it on every mode transition and reads it at startup. A reboot in `manual 60` mode comes back up in `manual 60`.
 
-`/var/lib/nvidia-fan-control/pwm_enable.json` stores each case-fan channel's **native** `pwm_enable` mode (e.g. `{"nct6798/pwm1": 5}`). The daemon captures it at startup, before its first write switches the channel to manual, and rewrites the file atomically; the standalone failsafe reads it to hand each channel back to the BIOS. A channel already in manual at startup keeps its saved value; only known modes are ever written (see the README's Failsafe behavior section for the unknown-mode fallback).
+`/var/lib/nvidia-fan-control/pwm_enable.json` lists **every case-fan channel the daemon controls** with its **native** `pwm_enable` mode, or `null` if unknown (e.g. `{"nct6798/pwm1": 5, "nct6798/pwm2": 5}`). The daemon captures the modes at startup, before its first write switches a channel to manual, and rewrites the file atomically, so it always describes the current run; the standalone failsafe reads it to hand each listed channel back to the BIOS (a `null` channel is run at full speed instead — see the README's Failsafe behavior section). A channel already in manual at startup keeps its saved value; a wrong mode is never written, only `null`.
 
 ---
 

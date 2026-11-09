@@ -82,11 +82,12 @@ def _open_case_fans(
     hwmon_root: Path = Path("/sys/class/hwmon"),
     native_enable_path: Path = NATIVE_ENABLE_PATH,
 ) -> list[CaseFanPwmOutput]:
-    """Build case-fan outputs and record each channel's native pwm_enable mode.
+    """Build case-fan outputs and record every channel with its native pwm_enable mode.
 
     Runs before the first tick, i.e. before any channel is switched to manual,
-    so the live mode is still the BIOS's. The saved copy is what the standalone
-    failsafe restores after the daemon exits.
+    so the live mode is still the BIOS's. The saved file lists every channel this
+    run controls (mode or null if unknown); the standalone failsafe reverts each
+    of them after the daemon exits, even if the config has been edited since.
     """
     from .outputs.base import OutputWriteError
 
@@ -110,8 +111,9 @@ def _open_case_fans(
         try:
             save_native_enables(native_enable_path, outputs)
         except OSError as e:
-            # Not fatal: the failsafe then can't restore native modes and falls
-            # back to full speed (fail loud).
+            # Not fatal, but the failsafe then works from the previous run's file
+            # (if any) plus the current config: channels in neither fall back to
+            # full speed (fail loud) or, if removed from the config, aren't reverted.
             log.error("cannot save native pwm_enable modes to %s: %s", native_enable_path, e)
     return outputs
 

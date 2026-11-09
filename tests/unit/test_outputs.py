@@ -186,7 +186,7 @@ def test_case_fan_unknown_native_enable_reverts_to_full_speed(tmp_path):
     assert (h / "pwm2").read_text().strip() == "255"
 
 
-def test_native_enables_round_trip_persists_only_known_values(tmp_path):
+def test_native_enables_round_trip_records_every_controlled_channel(tmp_path):
     h0 = _make_pwm_hwmon(tmp_path, 0, "nct6798", pwm=1)
     (h0 / "pwm1_enable").write_text("5\n")
     (h0 / "pwm2").write_text("0\n")
@@ -199,12 +199,15 @@ def test_native_enables_round_trip_persists_only_known_values(tmp_path):
 
     save_native_enables(state, [known, unknown])
 
-    assert load_native_enables(state) == {"nct6798/pwm1": 5}
+    # Unknown is recorded as null so the failsafe still finds the channel
+    # (and runs it at full speed) even after it is removed from the config.
+    assert load_native_enables(state) == {"nct6798/pwm1": 5, "nct6798/pwm2": None}
 
 
 @pytest.mark.parametrize(
     "content",
-    [None, "not json {", '["a list"]', '{"nct6798/pwm2": "5"}', '{"nct6798/pwm2": 1}'],
+    [None, "not json {", '["a list"]', '{"nct6798/pwm2": "5"}', '{"nct6798/pwm2": 1}',
+     '{"garbage-key": 5}', '{"nct6798/pwmX": 5}', '{"nct6798/pwm01": 5}', '{"nct6798/pwm0": 5}'],
 )
 def test_load_native_enables_ignores_missing_corrupt_or_invalid(tmp_path, content):
     state = tmp_path / "pwm_enable.json"

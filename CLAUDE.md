@@ -41,7 +41,7 @@ nvidiaFanControl/
 │   ├── config.py                  ← TOML loader + validation, frozen dataclasses (Config, CaseFanOutput)
 │   ├── control_loop.py            ← ControlLoop.tick(), Mode state machine, _SensorState (last-good 30s hold), _ZeroRpm (case-fan stop/kick gate)
 │   ├── curve.py                   ← pure linear interpolation between (temp, duty) anchors
-│   ├── failsafe.py                ← standalone revert-all-fans, run by ExecStopPost; revert_case_fans() restores saved native modes
+│   ├── failsafe.py                ← standalone revert-all-fans, run by ExecStopPost; revert_case_fans() restores native modes for config ∪ saved channels
 │   ├── ipc.py                     ← Unix-socket text protocol: STATUS / MODE / RELOAD
 │   ├── sensors/
 │   │   ├── base.py                ← Sensor ABC + SensorReadError
@@ -49,11 +49,11 @@ nvidiaFanControl/
 │   │   └── gpu.py                 ← GpuNvmlSensor (lazy pynvml import)
 │   └── outputs/
 │       ├── base.py                ← Output ABC + OutputWriteError, optional read_rpm() (default None)
-│       ├── case_fan.py            ← CaseFanPwmOutput.from_config() (captures native pwm_enable), enable+pwm write, fanN_input read_rpm(), load/save_native_enables()
+│       ├── case_fan.py            ← CaseFanPwmOutput.from_config() (captures native pwm_enable), enable+pwm write, fanN_input read_rpm(), load/save_native_enables(), native_enable_key()/parse_native_enable_key()
 │       └── gpu_fan.py             ← GpuNvmlFanOutput, multi-fan iteration
 ├── tests/
 │   ├── conftest.py                ← FakeSensor, FakeOutput, 4 fixtures
-│   ├── unit/                      ← 97 tests across all modules
+│   ├── unit/                      ← 105 tests across all modules
 │   └── integration/test_hardware.py  ← @hardware-marked, auto-skips without GPU
 ├── systemd/nvidia-fan-control.service
 └── config/nvidia-fan-control.toml.example
@@ -147,7 +147,7 @@ The items below are larger v1 scope cuts and design boundaries (not bugs to fix 
 - **TDD discipline.** Every implementation task started with a failing test, then minimal implementation. Verified RED → GREEN explicitly. All commits keep the test suite at 100 % green. The control_loop test using `monkeypatch` on `time.monotonic` is the trickiest example.
 - **Atomic commits.** One logical change per commit. Commit messages follow conventional-commit style: `feat(scope):`, `fix(scope):`, `docs:`, `chore:`.
 - **Fail-loud safety philosophy.** Every error path resolves toward more cooling. Specifically: sensor read failure → 90 °C substitute, garbage temp → 30 s last-good then 90 °C, output write failure → revert that output and skip it. Never sleep a fan as a recovery action. Zero-RPM stopping is a normal-operation choice, never a recovery action: any sensor failure (`_SensorState.failed`) ends a stop on the same tick.
-- **Revert restores the native `pwm_enable`, never a hardcoded mode.** Automatic modes (2+) are chip-specific; on the dev board `2` is an unconfigured thermal-cruise mode (pwm1 → 100 %, pwm2 → 0 %) while the BIOS uses `5`. The daemon records each channel's mode at startup, *before* the first write, in `/var/lib/nvidia-fan-control/pwm_enable.json`; the failsafe restores from there. Unknown mode → revert is manual 100 % (not `0`, which the next startup would record as native).
+- **Revert restores the native `pwm_enable`, never a hardcoded mode.** Automatic modes (2+) are chip-specific; on the dev board `2` is an unconfigured thermal-cruise mode (pwm1 → 100 %, pwm2 → 0 %) while the BIOS uses `5`. The daemon records every channel it controls, with its mode (or `null` if unknown), at startup, *before* the first write, in `/var/lib/nvidia-fan-control/pwm_enable.json`; the failsafe reverts every channel in that file **plus** every configured one — the config may have been edited (a fan removed) before the restart, so it alone can't say what the stopping daemon controlled. Unknown mode → revert is manual 100 % (not `0`, which the next startup would record as native).
 - **Output / Sensor abstractions.** ABCs let the control loop be tested against `FakeSensor` / `FakeOutput` without touching real hardware. Real implementations only run in integration tests or production. The fakes in `tests/conftest.py` script readings, schedule failures, and record writes for assertion.
 - **No X11 / Coolbits dependency.** A central design choice. Reverting it would mean re-introducing `nvidia-settings`, X session detection, etc. — don't.
 - **NVML init/shutdown is process-lifetime.** Both `GpuNvmlSensor.__init__` and `GpuNvmlFanOutput.__init__` call `nvmlInit()` (NVML's ref-counted, so the second call is harmless). Neither calls `nvmlShutdown()`. Process exit cleans up. The failsafe script also calls `nvmlInit` and exits without `nvmlShutdown` — same reasoning.
