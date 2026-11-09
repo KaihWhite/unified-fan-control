@@ -127,3 +127,88 @@ def test_case_fan_read_rpm_none_without_tach(tmp_path):
 
 def test_output_without_tach_reports_none():
     assert _Recorder().read_rpm() is None
+
+
+# ── native pwm_enable mode: restore what the BIOS had, not a hardcoded value ──
+
+from nvidia_fan_control.outputs.case_fan import load_native_enables, save_native_enables
+
+
+def _hwmon_with_enable(tmp_path, enable: str) -> Path:
+    h = _make_pwm_hwmon(tmp_path, 0, "nct6798", pwm=2)
+    (h / "pwm2_enable").write_text(f"{enable}\n")
+    return h
+
+
+_CFG = CaseFanOutputCfg(hwmon_name="nct6798", pwm=2, min_duty_pct=20)
+
+
+def test_case_fan_revert_restores_native_enable_found_at_startup(tmp_path):
+    h = _hwmon_with_enable(tmp_path, "5")  # BIOS SmartFan IV
+    out = CaseFanPwmOutput.from_config(_CFG, hwmon_root=tmp_path)
+
+    out.write(60)
+    assert (h / "pwm2_enable").read_text().strip() == "1"
+    out.revert()
+
+    assert (h / "pwm2_enable").read_text().strip() == "5"
+
+
+def test_case_fan_already_manual_at_startup_uses_saved_native_enable(tmp_path):
+    h = _hwmon_with_enable(tmp_path, "1")  # we (or a crashed run) already took it
+    out = CaseFanPwmOutput.from_config(_CFG, hwmon_root=tmp_path, saved_native_enable=5)
+
+    out.revert()
+
+    assert (h / "pwm2_enable").read_text().strip() == "5"
+
+
+def test_case_fan_live_native_enable_wins_over_saved(tmp_path):
+    h = _hwmon_with_enable(tmp_path, "0")  # e.g. BIOS changed to full speed since last run
+    out = CaseFanPwmOutput.from_config(_CFG, hwmon_root=tmp_path, saved_native_enable=5)
+
+    assert out.native_enable == 0
+    out.revert()
+    assert (h / "pwm2_enable").read_text().strip() == "0"
+
+
+def test_case_fan_unknown_native_enable_reverts_to_full_speed(tmp_path):
+    h = _hwmon_with_enable(tmp_path, "1")  # manual, and nothing saved
+    out = CaseFanPwmOutput.from_config(_CFG, hwmon_root=tmp_path)
+
+    assert out.native_enable is None
+    out.write(0)
+    out.revert()
+
+    # Fail loud: manual 100 %, NOT a guessed automatic mode and NOT enable=0
+    # (which the next startup would mistake for the native mode).
+    assert (h / "pwm2_enable").read_text().strip() == "1"
+    assert (h / "pwm2").read_text().strip() == "255"
+
+
+def test_native_enables_round_trip_persists_only_known_values(tmp_path):
+    h0 = _make_pwm_hwmon(tmp_path, 0, "nct6798", pwm=1)
+    (h0 / "pwm1_enable").write_text("5\n")
+    (h0 / "pwm2").write_text("0\n")
+    (h0 / "pwm2_enable").write_text("1\n")
+    known = CaseFanPwmOutput.from_config(
+        CaseFanOutputCfg("nct6798", 1, 35), hwmon_root=tmp_path)
+    unknown = CaseFanPwmOutput.from_config(
+        CaseFanOutputCfg("nct6798", 2, 20), hwmon_root=tmp_path)
+    state = tmp_path / "state" / "pwm_enable.json"
+
+    save_native_enables(state, [known, unknown])
+
+    assert load_native_enables(state) == {"nct6798/pwm1": 5}
+
+
+@pytest.mark.parametrize(
+    "content",
+    [None, "not json {", '["a list"]', '{"nct6798/pwm2": "5"}', '{"nct6798/pwm2": 1}'],
+)
+def test_load_native_enables_ignores_missing_corrupt_or_invalid(tmp_path, content):
+    state = tmp_path / "pwm_enable.json"
+    if content is not None:
+        state.write_text(content)
+
+    assert load_native_enables(state) == {}

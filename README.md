@@ -423,7 +423,7 @@ The `<pct>` is persisted, so if you reboot while in manual mode, the daemon come
 The daemon stops writing. On the first tick after entering `auto`, it calls `revert()` on every output:
 
 - GPU fan: `nvmlDeviceSetDefaultFanSpeed_v2` → driver-managed curve resumes
-- Case fans: writes `2` to `pwm{N}_enable` → BIOS-managed curve resumes
+- Case fans: restores each channel's native `pwm{N}_enable` mode (see [Failsafe behavior](#failsafe-behavior)) → BIOS-managed curve resumes
 
 Subsequent ticks no-op until you switch to a different mode. Use this when you want to compare your daemon's behavior against the stock BIOS/driver curves, or to "let go" temporarily without uninstalling.
 
@@ -468,8 +468,10 @@ This script runs after **every** daemon stop, including:
 What it does:
 
 1. Loads the same config the daemon was using
-2. For each `[[outputs.case_fans]]` entry: writes `2` to the corresponding `pwm{N}_enable` (BIOS regains control)
+2. For each `[[outputs.case_fans]]` entry: restores the channel's **native** `pwm{N}_enable` mode — the value the BIOS had set, recorded by the daemon at startup (before it switches the channel to manual) in `/var/lib/nvidia-fan-control/pwm_enable.json`. The BIOS's own fan curve, still programmed in the chip, takes over again.
 3. For the GPU: calls `nvmlDeviceSetDefaultFanSpeed_v2` (NVIDIA driver regains control)
+
+The native mode is chip- and BIOS-specific: for example, ASUS boards with an NCT6798 run their headers in mode `5` (SmartFan IV), while `2` on that chip is an unconfigured "thermal cruise" mode that can pin a fan at 100 % or 0 %. That's why it's recorded rather than assumed. If the native mode is unknown — the channel was already in manual mode at daemon startup and nothing was saved — revert runs that fan at **full speed** instead, and the daemon logs a warning at startup; a reboot lets it record the BIOS mode.
 
 The daemon is configured with `Restart=on-failure RestartSec=2`, so a crash is followed by failsafe + automatic restart within ~3-5 seconds. During that gap, fans are on BIOS/driver — never stuck at 0%.
 
@@ -596,7 +598,7 @@ The daemon can be run in a non-destructive mode for tuning or development:
 .venv/bin/nvidia-fan-control --config /etc/nvidia-fan-control.toml --dry-run
 ```
 
-This logs `[DRY-RUN] would set X = Y%` lines instead of actually writing to hardware. Useful when iterating on curves without touching real fans.
+This logs `[DRY-RUN] would set X = Y%` lines instead of actually writing to hardware, and doesn't save native fan modes to `/var/lib/nvidia-fan-control/pwm_enable.json` (see [Failsafe behavior](#failsafe-behavior)). Useful when iterating on curves without touching real fans.
 
 For the architectural overview (three-curve model, fail-loud philosophy, IPC protocol, module map), read:
 

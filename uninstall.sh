@@ -32,7 +32,7 @@ systemctl daemon-reload
 read -r -p "Remove $ETC (your tuned config)? [y/N] " ans
 [[ "${ans:-N}" =~ ^[Yy]$ ]] && rm -f "$ETC"
 
-read -r -p "Remove $STATE_DIR (mode persistence)? [y/N] " ans
+read -r -p "Remove $STATE_DIR (saved mode + native fan modes)? [y/N] " ans
 [[ "${ans:-N}" =~ ^[Yy]$ ]] && rm -rf "$STATE_DIR"
 
 if getent group "$GROUP" >/dev/null; then

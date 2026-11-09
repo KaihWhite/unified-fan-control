@@ -41,7 +41,7 @@ nvidiaFanControl/
 │   ├── config.py                  ← TOML loader + validation, frozen dataclasses (Config, CaseFanOutput)
 │   ├── control_loop.py            ← ControlLoop.tick(), Mode state machine, _SensorState (last-good 30s hold), _ZeroRpm (case-fan stop/kick gate)
 │   ├── curve.py                   ← pure linear interpolation between (temp, duty) anchors
-│   ├── failsafe.py                ← standalone revert-all-fans, run by ExecStopPost
+│   ├── failsafe.py                ← standalone revert-all-fans, run by ExecStopPost; revert_case_fans() restores saved native modes
 │   ├── ipc.py                     ← Unix-socket text protocol: STATUS / MODE / RELOAD
 │   ├── sensors/
 │   │   ├── base.py                ← Sensor ABC + SensorReadError
@@ -49,11 +49,11 @@ nvidiaFanControl/
 │   │   └── gpu.py                 ← GpuNvmlSensor (lazy pynvml import)
 │   └── outputs/
 │       ├── base.py                ← Output ABC + OutputWriteError, optional read_rpm() (default None)
-│       ├── case_fan.py            ← CaseFanPwmOutput.from_config(), enable+pwm write, fanN_input read_rpm()
+│       ├── case_fan.py            ← CaseFanPwmOutput.from_config() (captures native pwm_enable), enable+pwm write, fanN_input read_rpm(), load/save_native_enables()
 │       └── gpu_fan.py             ← GpuNvmlFanOutput, multi-fan iteration
 ├── tests/
 │   ├── conftest.py                ← FakeSensor, FakeOutput, 4 fixtures
-│   ├── unit/                      ← 82 tests across all modules
+│   ├── unit/                      ← 97 tests across all modules
 │   └── integration/test_hardware.py  ← @hardware-marked, auto-skips without GPU
 ├── systemd/nvidia-fan-control.service
 └── config/nvidia-fan-control.toml.example
@@ -106,14 +106,14 @@ Threading: main thread runs the tick loop; IPC server runs in a daemon thread. A
 
 ## Hardware findings on the dev machine
 
-The original dev machine: Pop!_OS, ASUS PRIME Z690-P WIFI D4, NCT6798 super-IO chip at `/sys/class/hwmon/hwmon5` (BIOS runs its headers in `pwmN_enable = 5`, SmartFan IV), RTX 3080 (2 fans, 30 % minimum), AIO CPU cooler, Intel i5-13600K (coretemp at hwmon4). Zero-RPM is enabled there with default thresholds. Channel → physical header mapping is inferred from RPMs, not verified (`TODO.md` #5).
+The original dev machine: Pop!_OS, ASUS PRIME Z690-P WIFI D4, NCT6798 super-IO chip at `/sys/class/hwmon/hwmon5` (BIOS runs its headers in `pwmN_enable = 5`, SmartFan IV), RTX 3080 (2 fans, 30 % minimum), AIO CPU cooler, Intel i5-13600K (coretemp at hwmon4). Zero-RPM is enabled there with default thresholds. Channel → physical header mapping is inferred from RPMs, not verified (`TODO.md` #4).
 
 | Channel | Tach at boot (BIOS) | Behavior under daemon control | Verdict |
 |---|---|---|---|
 | pwm1 / fan1 | 703 RPM | stalls at 20 % when running; starts from standstill at 35 %; stops at 0 % | floor 35 %; zero-RPM stops it at idle |
 | pwm2 / fan2 | 783 RPM | spins fine at 20 %; does **not** stop at 0 % (built-in ~645 RPM minimum) | floor 20 %; zero-RPM can't stop it in PWM mode |
 | pwm3 | (channel does not exist) | — | omitted from config |
-| pwm4 / fan4 | 708 RPM | May sweep: only spun at 100 % duty (0 RPM at 80 %). Later under BIOS: 62 % duty → 785 RPM, tracking duty changes | **not in config** — May conclusion now doubtful; re-test pending (`TODO.md` #5) |
+| pwm4 / fan4 | 708 RPM | May sweep: only spun at 100 % duty (0 RPM at 80 %). Later under BIOS: 62 % duty → 785 RPM, tracking duty changes | **not in config** — May conclusion now doubtful; re-test pending (`TODO.md` #4) |
 | pwm5, pwm7 | 0 RPM | — | unconnected |
 | pwm6 / fan6 | 2216 RPM | left untouched | likely AIO pump or radiator fan; deliberately not in config |
 
@@ -147,6 +147,7 @@ The items below are larger v1 scope cuts and design boundaries (not bugs to fix 
 - **TDD discipline.** Every implementation task started with a failing test, then minimal implementation. Verified RED → GREEN explicitly. All commits keep the test suite at 100 % green. The control_loop test using `monkeypatch` on `time.monotonic` is the trickiest example.
 - **Atomic commits.** One logical change per commit. Commit messages follow conventional-commit style: `feat(scope):`, `fix(scope):`, `docs:`, `chore:`.
 - **Fail-loud safety philosophy.** Every error path resolves toward more cooling. Specifically: sensor read failure → 90 °C substitute, garbage temp → 30 s last-good then 90 °C, output write failure → revert that output and skip it. Never sleep a fan as a recovery action. Zero-RPM stopping is a normal-operation choice, never a recovery action: any sensor failure (`_SensorState.failed`) ends a stop on the same tick.
+- **Revert restores the native `pwm_enable`, never a hardcoded mode.** Automatic modes (2+) are chip-specific; on the dev board `2` is an unconfigured thermal-cruise mode (pwm1 → 100 %, pwm2 → 0 %) while the BIOS uses `5`. The daemon records each channel's mode at startup, *before* the first write, in `/var/lib/nvidia-fan-control/pwm_enable.json`; the failsafe restores from there. Unknown mode → revert is manual 100 % (not `0`, which the next startup would record as native).
 - **Output / Sensor abstractions.** ABCs let the control loop be tested against `FakeSensor` / `FakeOutput` without touching real hardware. Real implementations only run in integration tests or production. The fakes in `tests/conftest.py` script readings, schedule failures, and record writes for assertion.
 - **No X11 / Coolbits dependency.** A central design choice. Reverting it would mean re-introducing `nvidia-settings`, X session detection, etc. — don't.
 - **NVML init/shutdown is process-lifetime.** Both `GpuNvmlSensor.__init__` and `GpuNvmlFanOutput.__init__` call `nvmlInit()` (NVML's ref-counted, so the second call is harmless). Neither calls `nvmlShutdown()`. Process exit cleans up. The failsafe script also calls `nvmlInit` and exits without `nvmlShutdown` — same reasoning.

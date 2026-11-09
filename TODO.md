@@ -66,17 +66,7 @@ API is unchanged — this is a rename of the upstream package, not a behavior ch
 
 ---
 
-## 4. Revert writes `pwmN_enable = 2`, but this board's BIOS uses `5`
-
-**Severity:** Likely bug — affects the failsafe's "back to BIOS" guarantee; needs verification.
-
-**Observed:** On the dev machine (ASUS PRIME Z690-P WIFI D4, NCT6798), the BIOS runs its headers in `pwmN_enable = 5` (SmartFan IV; seen on the unmanaged pwm4/pwm6). `CaseFanPwmOutput.revert()` — used by `auto` mode and the `ExecStopPost=` failsafe — writes `2` (thermal cruise), whose parameters the BIOS may never have configured. So "reverted to BIOS" probably isn't the BIOS curve.
-
-**What to do:** after `nvfanctl mode auto`, compare pwm1/pwm2 duty and RPM against a fresh boot under BIOS control. Likely fix: record each channel's original `pwmN_enable` at startup and restore that value on revert (the standalone failsafe would need it persisted, e.g. under `/var/lib/nvidia-fan-control/`).
-
----
-
-## 5. Identify fan headers; re-test pwm4
+## 4. Identify fan headers; re-test pwm4
 
 **Severity:** Tuning — deferred.
 

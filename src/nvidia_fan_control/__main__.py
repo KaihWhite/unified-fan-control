@@ -14,7 +14,13 @@ from pathlib import Path
 from .config import Config, ConfigError
 from .control_loop import ControlLoop
 from .ipc import IpcServer
-from .outputs.case_fan import CaseFanPwmOutput
+from .outputs.case_fan import (
+    NATIVE_ENABLE_PATH,
+    CaseFanPwmOutput,
+    load_native_enables,
+    native_enable_key,
+    save_native_enables,
+)
 from .outputs.gpu_fan import GpuNvmlFanOutput
 from .sensors.cpu import CpuHwmonSensor
 from .sensors.gpu import GpuNvmlSensor
@@ -44,8 +50,6 @@ def _sd_notify(message: str) -> None:
 
 
 def _build_loop(cfg: Config, dry_run: bool) -> ControlLoop:
-    from .outputs.base import OutputWriteError
-
     if cfg.cpu_sensor_path:
         cpu = CpuHwmonSensor(
             temp_input_path=Path(cfg.cpu_sensor_path),
@@ -57,15 +61,7 @@ def _build_loop(cfg: Config, dry_run: bool) -> ControlLoop:
     gpu = GpuNvmlSensor(device_index=cfg.gpu_device_index)
     gpu_fan_output = GpuNvmlFanOutput(device_index=cfg.gpu_device_index)
 
-    case_fan_outputs = []
-    for o in cfg.case_fan_outputs:
-        try:
-            case_fan_outputs.append(CaseFanPwmOutput.from_config(o))
-        except OutputWriteError as e:
-            if dry_run:
-                log.warning("[DRY-RUN] skipping case fan output (%s): %s", o, e)
-            else:
-                raise
+    case_fan_outputs = _open_case_fans(cfg.case_fan_outputs, dry_run=dry_run)
 
     if dry_run:
         gpu_fan_output = _DryRunOutput(gpu_fan_output)  # type: ignore[assignment]
@@ -78,6 +74,46 @@ def _build_loop(cfg: Config, dry_run: bool) -> ControlLoop:
         gpu_fan_output=gpu_fan_output,
         case_fan_outputs=case_fan_outputs,
     )
+
+
+def _open_case_fans(
+    out_cfgs,
+    dry_run: bool,
+    hwmon_root: Path = Path("/sys/class/hwmon"),
+    native_enable_path: Path = NATIVE_ENABLE_PATH,
+) -> list[CaseFanPwmOutput]:
+    """Build case-fan outputs and record each channel's native pwm_enable mode.
+
+    Runs before the first tick, i.e. before any channel is switched to manual,
+    so the live mode is still the BIOS's. The saved copy is what the standalone
+    failsafe restores after the daemon exits.
+    """
+    from .outputs.base import OutputWriteError
+
+    saved = load_native_enables(native_enable_path)
+    outputs = []
+    for o in out_cfgs:
+        try:
+            outputs.append(
+                CaseFanPwmOutput.from_config(
+                    o,
+                    hwmon_root=hwmon_root,
+                    saved_native_enable=saved.get(native_enable_key(o)),
+                )
+            )
+        except OutputWriteError as e:
+            if dry_run:
+                log.warning("[DRY-RUN] skipping case fan output (%s): %s", o, e)
+            else:
+                raise
+    if not dry_run:
+        try:
+            save_native_enables(native_enable_path, outputs)
+        except OSError as e:
+            # Not fatal: the failsafe then can't restore native modes and falls
+            # back to full speed (fail loud).
+            log.error("cannot save native pwm_enable modes to %s: %s", native_enable_path, e)
+    return outputs
 
 
 class _DryRunOutput:
