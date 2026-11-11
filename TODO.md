@@ -30,7 +30,7 @@ API is unchanged — this is a rename of the upstream package, not a behavior ch
 
 **Severity:** Watch — low; not failing.
 
-**Observed:** At its 35 % floor `fan1` runs at ~410 RPM, vs. **703 RPM under BIOS at boot** — well below the BIOS baseline and near this header's stall point. With zero-RPM enabled (item 3), fan1 is stopped at idle instead, so the floor only applies after a restart while the curve sits at its minimum. The supervised test (2026-11-08) showed fan1 **starts from a standstill at 35 %** (~353 RPM within 2 s, settling ~405), so the floor is adequate.
+**Observed:** At its 35 % floor `fan1` runs at ~410 RPM, vs. **703 RPM under BIOS at boot** — well below the BIOS baseline and near this header's stall point. With zero-RPM now disabled (item 3), fan1 sits at this floor whenever the machine is idle (398 RPM at 35 % on 2026-11-11). The supervised test (2026-11-08) showed fan1 **starts from a standstill at 35 %** (~353 RPM within 2 s, settling ~405), so the floor is adequate.
 
 **Stall-threshold testing on this machine:**
 
@@ -53,16 +53,21 @@ API is unchanged — this is a rename of the upstream package, not a behavior ch
 
 ---
 
-## 3. Zero-RPM: daily-use watch items
+## 3. Zero-RPM: disabled on the dev machine
 
-**Severity:** Watch — enabled on the dev machine with the default thresholds; supervised hardware test passed (2026-11-08).
+**Severity:** Parked — `enabled = false` in `/etc/nvidia-fan-control.toml` since 2026-11-11. Revisit after item 4.
 
-**Confirmed on this machine:** fan1 stops at 0 % and restarts from a standstill with the 50 % kick (0 → 543 RPM within 2 s); short spikes (4 or 20 threads × 10 s) don't wake the fans; sustained load restarts them after 30 s; a 16-minute stop showed no thermal side-effects (CPU 36–41 °C, GPU 36–37 °C, NVMe 30–33 °C). fan2 can't stop in PWM mode (item 2), so it keeps idling at its minimum.
+**Confirmed on this machine (2026-11-08):** fan1 stops at 0 % and restarts from a standstill with the 50 % kick (0 → 543 RPM within 2 s); short spikes (4 or 20 threads × 10 s) don't wake the fans; sustained load restarts them after 30 s; a 16-minute stop showed no thermal side-effects (CPU 36–41 °C, GPU 36–37 °C, NVMe 30–33 °C). In three days of daily use it stopped fan1 within 3–6 minutes of each boot and restarted it once.
 
-**Still to watch:**
+**Why it's off:** fan2 can't stop in PWM mode (item 2), so fan1 was the only fan it stopped — and fan1 is a **front intake**.
+- **No audible gain.** At its 35 % floor fan1 runs ~400 RPM, the slowest fan in the case next to fan2 (~660), fan4 (~700, BIOS) and fan6 (~2200, likely the AIO).
+- **It takes airflow where it's needed.** The RTX 3080 stops its own fans at idle (NVML reports 0 % actual vs. 30 % target), so the front intakes carry the air over the GPU heatsink, NVMe, VRMs and DRAM — only the GPU of those is monitored.
+- **It pulls in more dust.** With an intake stopped and the other fans running, the case runs at negative pressure and draws air through unfiltered gaps.
+
+**Before re-enabling:** only worth it once item 4 shows a fan that can stop and that you'd want stopped (an exhaust, not an intake). `[zero_rpm]` gates every `[[outputs.case_fans]]` channel together, so stopping exhausts while intakes keep running would need a per-fan opt-out (not implemented). If it's re-enabled, also watch:
 - A 20-thread `yes` burst peaked at 72 °C, 8 °C under `cpu_start_now_c = 80`. AVX-heavy builds run hotter; if their short bursts cross 80 °C the fans will wake on everyday spikes — raise `cpu_start_now_c` (hot-reloadable) if `journalctl -u nvidia-fan-control | grep "case fans starting (cpu"` shows that happening.
-- `reads 0 RPM after kick-start` for fan1 in the journal → raise `kick_duty_pct`.
-- `nvfanctl status` says `stopped` while fan2 still spins at its minimum. Showing per-fan RPM (`Output.read_rpm()`) in STATUS would make that honest.
+- `reads 0 RPM after kick-start` in the journal → raise `kick_duty_pct`.
+- `nvfanctl status` says `stopped` while a fan that can't stop still spins at its minimum. Showing per-fan RPM (`Output.read_rpm()`) in STATUS would make that honest.
 
 ---
 
@@ -70,5 +75,5 @@ API is unchanged — this is a rename of the upstream package, not a behavior ch
 
 **Severity:** Tuning — deferred.
 
-- The channel → physical header mapping is inferred, not verified. On Asus NCT6798 boards channel 2 is often `CPU_FAN`, where AIO radiator fans usually connect — so fan2 may be the radiator fan rather than a case fan. Confirm via the BIOS Monitor page (RPM per named header) or by checking the cables before changing fan2 (e.g. switching it to DC/voltage mode so it can stop).
+- fan1 is a front intake (confirmed by the owner, 2026-11-11). The rest of the channel → physical header mapping is inferred, not verified. On Asus NCT6798 boards channel 2 is often `CPU_FAN`, where AIO radiator fans usually connect — so fan2 may be the radiator fan rather than a case fan. Confirm via the BIOS Monitor page (RPM per named header) or by checking the cables before changing fan2 (e.g. switching it to DC/voltage mode so it can stop).
 - pwm4 was dropped in May as "only spins at 100 %", but under BIOS control on 2026-11-08 it ran at 62 % duty → 785 RPM and tracked duty changes. Re-test it with the stop/restart/floor checks; if it passes, add it to `[[outputs.case_fans]]`.

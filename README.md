@@ -347,6 +347,8 @@ Compare the duties the daemon picks against fan RPM and chip temperatures. Tune 
 
 On a machine that spends most of its day idle, the case fans can stop entirely while both chips are cool — fewer run-hours on the bearings, less dust pulled in, and silence. It's off by default; turn it on with `enabled = true` in `[zero_rpm]` (see [Schema reference](#schema-reference)) and `nvfanctl reload`. Only the `[[outputs.case_fans]]` channels are affected; the GPU fan keeps following `gpu_fan`, and unmanaged channels (AIO pump/radiator) are never touched.
 
+All managed case fans stop and start together; there's no per-fan opt-out. Check where each managed fan sits before turning it on. If some of them can't stop (see the check below), you can end up with an intake stopped while the other fans keep spinning. The case then pulls air in through unfiltered gaps, which means more dust, not less. It also loses the front airflow over the GPU and drives, which matters most when the GPU stops its own fans at idle. If the only fan that would stop is an intake, leave zero-RPM off.
+
 How it behaves, with the default thresholds:
 
 - **Stop:** CPU < 45 °C **and** GPU < 50 °C for 3 minutes straight → case fans go to 0 %.
